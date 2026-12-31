@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ledgerhouse rent manager</title>
+<meta name="claude:search" content="A rental property manager. Track properties, tenants, monthly rent collection and expenses, with a dashboard of net income. Deep green and brass ledger style.">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600&family=Inter:wght@400;600&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#f3f5f1;--card:#fff;--ink:#17231d;--mut:#5d6b62;--line:#d5ddd5;--green:#17392b;--brass:#b58a3c;--bad:#a3362a;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1a14;--card:#17251d;--ink:#e8eee9;--mut:#9db0a3;--line:#2c4035;--bad:#f08b7d}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1a14;--card:#17251d;--ink:#e8eee9;--mut:#9db0a3;--line:#2c4035;--bad:#f08b7d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif}
+header{background:var(--green);color:#fff;padding:14px 16px;border-bottom:3px solid var(--brass)}
+h1,h2{font-family:Fraunces,Georgia,serif;margin:0}h1{font-size:22px}h2{font-size:18px;margin:18px 0 8px}
+nav{display:flex;gap:4px;overflow-x:auto;margin-top:10px}
+nav button{background:none;color:#fff;border:0;border-bottom:2px solid transparent}nav button[aria-current=page]{border-color:var(--brass)}
+main{max-width:720px;margin:auto;padding:4px 16px 32px}
+button,input,select{font:inherit;padding:8px 10px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.go{background:var(--green);color:#fff;border-color:var(--brass)}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}input,select{min-width:0;width:100%}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.n{font-family:'IBM Plex Mono',monospace}.m{color:var(--mut);font-size:13px}.bad{color:var(--bad)}
+.big{font-size:32px;color:var(--brass)}
+[hidden]{display:none!important}
+header{display:flex;align-items:center;gap:12px}
+#menu{background:none;color:#fff;border-color:var(--brass)}
+header:has(nav:empty) #menu{display:none}
+nav{position:fixed;z-index:5;top:0;bottom:0;left:0;width:220px;margin:0;flex-direction:column;overflow-y:auto;background:var(--green);padding:calc(env(safe-area-inset-top,0px) + 16px) 10px 16px;border-right:3px solid var(--brass);transform:translateX(-100%);visibility:hidden}
+nav.open{transform:none;visibility:visible}
+nav button{text-align:left;border:0;border-left:3px solid transparent;border-radius:0}
+nav button[aria-current=page]{border-color:var(--brass);background:#ffffff1a}
+@media(min-width:700px){#menu{display:none}nav{transform:none;visibility:visible}header:has(nav:empty) nav{display:none}body:has(nav:not(:empty)){padding-left:220px}}
+</style></head><body>
+<header><button id="menu" aria-label="Menu">☰</button><h1>Ledgerhouse</h1><nav id="nav"></nav></header>
+<main><p class="m" id="st">Loading your records…</p><form id="login" hidden><input name="u" placeholder="Username" aria-label="Username" required autocapitalize="none"><input name="p" type="password" placeholder="Password" aria-label="Password" required><button class="go">Sign in</button></form><div id="v"></div><section id="admin" hidden><h2>Accounts for app users</h2><form id="make"><input name="u" placeholder="New username" aria-label="New username" pattern="[A-Za-z0-9._]+" required autocapitalize="none"><input name="p" type="password" placeholder="Password (6 or more)" aria-label="Password" minlength="6" required><button class="go">Create account</button></form><div id="list"></div></section><p><button id="out" hidden>Sign out</button></p></main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-analytics-compat.js"></script>
+<script>
+let adm=false,sel=null,lkey='lh',test=false,items=[],tab='Dashboard',col=null,ready=false;
+const now=new Date(),today=new Date(now-now.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+let month=today.slice(0,7);
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const of=t=>items.filter(i=>i.type===t);
+const byId=id=>items.find(i=>i.id===id)||{};
+const cur=()=>byId('cfg').cur||'₹';
+const fmt=n=>'<span class="n">'+esc(cur())+Number(n).toLocaleString()+'</span>';
+const sum=a=>a.reduce((s,i)=>s+Number(i.amount),0);
+const paid=(t,m)=>sum(of('pay').filter(p=>p.tenantId===t&&p.month===m));
+function late(t,m){
+ const c=byId('cfg'),due=m+'-'+String(c.day||5).padStart(2,'0');
+ if(m<(t.since||today.slice(0,7))||today<=due)return 0;
+ let got=0,end=today;
+ for(const p of of('pay').filter(p=>p.tenantId===t.id&&p.month===m).sort((a,b)=>a.date.localeCompare(b.date))){got+=Number(p.amount);if(got>=t.rent){end=p.date;break}}
+ const days=Math.round((Date.parse(end)-Date.parse(due))/864e5);
+ return days>0?Number(c.fee||0)+days*Number(c.perDay||0):0;
+}
+const owed=(t,m)=>Number(t.rent)+late(t,m)-paid(t.id,m);
+const accName=id=>byId(id).name||'No account';
+const accPick=()=>pick('accId','Received in (account)',of('acc')).replace(' required','');
+function local(){try{localStorage.setItem(lkey,JSON.stringify(items))}catch(e){$('#st').textContent='This browser can’t save your records.'}}
+async function save(d,remove){
+ const {id,...body}=d;
+ try{
+  if(col){const r=col.doc(id);remove?await r.delete():await r.set(body)}
+  items=items.filter(i=>i.id!==id);if(!remove)items.push(d);
+  if(!col)local();
+  render();
+ }catch(e){$('#st').textContent='Not saved. Check your connection and try again.'}
+}
+const field=(n,l,t='text',v='',req=true)=>`<input name="${n}" type="${t}" aria-label="${l}" placeholder="${l}" value="${esc(v)}" ${t==='number'?'min="0" step="any"':''} ${req?'required':''}>`;
+const pick=(n,l,a)=>`<select name="${n}" aria-label="${l}" required><option value="">${l}</option>${a.map(i=>`<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('')}</select>`;
+const form=(t,h,b)=>`<h2>${b}</h2><form data-t="${t}">${h}<button class="go">${b}</button></form>`;
+const row=(a,b,act)=>`<div class="row"><div>${a}<div class="m">${b}</div></div>${act}</div>`;
+const del=id=>`<button data-del="${esc(id)}">Delete</button>`;
+const views={
+ Dashboard(){
+  const ts=of('t'),got=sum(of('pay').filter(p=>p.month===month)),exp=sum(of('exp').filter(e=>e.date.startsWith(month)));
+  const due=ts.reduce((s,t)=>s+Math.max(0,owed(t,month)),0);
+  const units=of('p').reduce((s,p)=>s+Number(p.units),0);
+  return `<h2>Net income</h2><div class="big">${fmt(got-exp)}</div>`+row('Collected','',fmt(got))+row('Still due','',fmt(due))+row('Expenses','',fmt(exp))+row('Occupied units','',`<span class="n">${ts.length} of ${units}</span>`)
+  ;
+ },
+ Rent(){
+  return '<h2>Rent for '+esc(month)+'</h2>'+(of('t').map(t=>{const d=owed(t,month);
+   const f=late(t,month);return row(esc(t.name),`${esc(byId(t.propertyId).name)} ${esc(t.unit)} · pays to ${esc(accName(t.accId))}${f?' · <span class="bad">late fee '+fmt(f)+'</span>':''} · ${d>0?'<span class="bad">due '+fmt(d)+'</span>':'paid'}`,d>0?`<button class="go" data-pay="${esc(t.id)}">Mark paid</button>`:'')}).join('')||'<p>Add a tenant to start collecting rent.</p>')
+  +(of('t').length?form('pay',pick('tenantId','Tenant',of('t'))+field('amount','Amount received','number')+field('date','Date received','date',today)+accPick(),'Record a payment'):'')
+  +of('pay').filter(p=>p.month===month).map(p=>row(esc(byId(p.tenantId).name||'Former tenant'),'Paid on '+esc(p.date)+' into '+esc(accName(p.accId)),fmt(p.amount)+del(p.id))).join('');
+ },
+ Tenants(){
+  return (of('p').length?form('t',field('name','Tenant name')+pick('propertyId','Property',of('p'))+field('unit','Unit','text','',false)+field('rent','Monthly rent','number')+field('phone','Phone','tel','',false)+accPick(),'Add tenant'):'<p>Add a property first.</p>')
+  +of('t').map(t=>row(esc(t.name),`${esc(byId(t.propertyId).name)} ${esc(t.unit)} ${esc(t.phone)} · ${fmt(t.rent)} a month`,del(t.id))).join('');
+ },
+ Properties(){
+  return form('p',field('name','Property name')+field('address','Address','text','',false)+field('units','Number of units','number'),'Add property')
+  +of('p').map(p=>row(esc(p.name),`${esc(p.address)} · ${of('t').filter(t=>t.propertyId===p.id).length} of ${esc(p.units)} occupied`,del(p.id))).join('');
+ },
+ Reminders(){
+  const day=String(byId('cfg').day||5).padStart(2,'0'),list=[];
+  for(const t of of('t')){
+   let [y,mo]=(t.since||today.slice(0,7)).split('-').map(Number);
+   for(let m=y+'-'+String(mo).padStart(2,'0');m<=today.slice(0,7);){
+    const d=owed(t,m),days=Math.round((Date.parse(m+'-'+day)-Date.parse(today))/864e5);
+    if(d>0){
+     const when=days>0?'due in '+days+' days':days===0?'due today':'overdue by '+(-days)+' days';
+     const msg=`Hello ${t.name}, this is a reminder that rent of ${cur()}${d.toLocaleString()} for ${m} is ${when} (due date ${m}-${day}).${late(t,m)?' This includes a late fee of '+cur()+late(t,m).toLocaleString()+'.':''} Thank you.`;
+     const ph=String(t.phone||'').replace(/\D/g,'');
+     list.push(row(esc(t.name)+' · '+fmt(d),`<span class="${days<0?'bad':''}">${esc(m)} ${when}</span><br>${esc(msg)}`,`<div><a href="https://wa.me/${ph}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener" style="color:inherit">WhatsApp</a><br><button data-copy="${esc(msg)}">Copy</button></div>`));
+    }
+    if(++mo>12){mo=1;y++}m=y+'-'+String(mo).padStart(2,'0');
+   }
+  }
+  return '<h2>Payment reminders</h2>'+(list.join('')||'<p>No rent is waiting to be paid.</p>');
+ },
+ Accounts(){
+  return form('acc',field('name','Account nickname')+field('note','Bank or UPI, last 4 digits','text','',false),'Add account')
+  +of('acc').map(a=>row(esc(a.name),`${esc(a.note)} · received in ${esc(month)}: ${fmt(sum(of('pay').filter(p=>p.accId===a.id&&p.month===month)))}`,del(a.id))).join('');
+ },
+ Expenses(){
+  return form('exp',field('name','What was it for')+field('amount','Amount','number')+field('date','Date','date',today),'Add expense')
+  +of('exp').filter(e=>e.date.startsWith(month)).map(e=>row(esc(e.name),esc(e.date),fmt(e.amount)+del(e.id))).join('');
+ }
+};
+function render(){
+ if(!ready)return;
+ $('#nav').innerHTML=Object.keys(views).map(k=>`<button data-tab="${k}" ${k===tab?'aria-current="page"':''}>${k}</button>`).join('');
+ $('#v').innerHTML=(['Dashboard','Rent','Accounts','Expenses'].includes(tab)?`<p><input type="month" id="mo" aria-label="Month" value="${month}"></p>`:'')+views[tab]();
+}
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.tab){tab=d.tab;render()}
+ if(d.copy){navigator.clipboard.writeText(d.copy).then(()=>b.textContent='Copied',()=>b.textContent='Select the text to copy')}
+ if(d.pay){b.disabled=true;const t=byId(d.pay);save({id:uid(),type:'pay',tenantId:t.id,month,amount:owed(t,month),date:today,accId:t.accId||''})}
+ if(d.del){if(b.textContent==='Delete')b.textContent='Tap again to delete';else save(byId(d.del),true)}
+});
+document.addEventListener('change',e=>{if(e.target.id==='mo'&&e.target.value){month=e.target.value;render()}});
+document.addEventListener('submit',e=>{
+ const f=e.target;if(!f.dataset.t)return;
+ e.preventDefault();const t=f.dataset.t,data=Object.fromEntries(new FormData(f));
+ save({...data,type:t,id:t==='cfg'?'cfg':uid(),...(t==='pay'?{month}:t==='t'?{since:today.slice(0,7)}:{})});
+});
+function start(msg){ready=true;$('#st').textContent=msg;render()}
+firebase.initializeApp({apiKey:"AIzaSyAj_FJ58_tDFW6Oc_4MVMaWEngtPskmZ0M",authDomain:"rental-d2dac.firebaseapp.com",projectId:"rental-d2dac",storageBucket:"rental-d2dac.firebasestorage.app",messagingSenderId:"37958874822",appId:"1:37958874822:web:cd051a0d085fb06df509c7",measurementId:"G-TFTKME3C2G"});
+try{firebase.analytics()}catch(e){}
+
+const PAGES=['Dashboard','Properties','Tenants','Reports','Rent settings','App settings'];
+const open_=id=>`<button data-open="${esc(id)}">Open</button>`;
+const months=t=>{const out=[];let [y,m]=(t.since||today.slice(0,7)).split('-').map(Number),k;
+ while((k=y+'-'+String(m).padStart(2,'0'))<=today.slice(0,7)){out.push(k);if(++m>12){m=1;y++}}return out};
+const balance=t=>months(t).reduce((s,k)=>s+owed(t,k),0);
+const dash=views.Dashboard;
+views.Dashboard=()=>dash()+views.Reminders();
+const tenantRow=t=>row(esc(t.name),`${esc(byId(t.propertyId).name)} ${esc(t.unit)} · balance ${fmt(balance(t))}`,open_(t.id));
+views.Properties=()=>{
+ const p=of('p').find(x=>x.id===sel);
+ if(!p)return form('p',field('name','Property name')+field('address','Address','text','',false)+field('units','Number of units','number')+field('notes','Other details','text','',false),'Add property')
+  +of('p').map(x=>row(esc(x.name),esc(x.address),open_(x.id))).join('');
+ const ts=of('t').filter(t=>t.propertyId===p.id);
+ return `<p><button data-open="">Back</button></p><h2>${esc(p.name)}</h2><p>${esc(p.address)}<br>${esc(p.notes)}<br>${ts.length} of ${esc(p.units)} units occupied</p><h2>Tenants</h2>${ts.map(tenantRow).join('')||'<p>No tenants yet.</p>'}`
+  +form('exp',field('propertyId','','hidden',p.id)+field('name','What was it for')+field('amount','Amount','number')+field('date','Date','date',today),'Add expense')
+  +of('exp').filter(e=>e.propertyId===p.id).map(e=>row(esc(e.name),esc(e.date),fmt(e.amount)+del(e.id))).join('')+`<p>${del(p.id)}</p>`;
+};
+views.Tenants=()=>{
+ const t=of('t').find(x=>x.id===sel);
+ if(!t)return (of('p').length?form('t',field('name','Tenant name')+pick('propertyId','Property',of('p'))+field('unit','Unit','text','',false)+field('rent','Rent per month','number')+field('phone','Phone with country code','tel','',false)+accPick(),'Add tenant'):'<p>Add a property first.</p>')+of('t').map(tenantRow).join('');
+ return `<p><button data-open="">Back</button></p><h2>${esc(t.name)}</h2><p>${esc(byId(t.propertyId).name)} ${esc(t.unit)} · ${esc(t.phone)}<br>Rent ${fmt(t.rent)} a month</p><h2>Balance due</h2><div class="big">${fmt(balance(t))}</div>`
+  +form('pay',field('tenantId','','hidden',t.id)+`<input type="month" id="mo" aria-label="Rent month" value="${month}">`+field('amount','Amount received','number')+field('date','Date received','date',today)+accPick(),'Record a payment')
+  +of('pay').filter(x=>x.tenantId===t.id).sort((a,b)=>b.date.localeCompare(a.date)).map(x=>row(esc(x.month),`Paid ${esc(x.date)} into ${esc(accName(x.accId))}`,fmt(x.amount)+del(x.id))).join('')+`<p>${del(t.id)}</p>`;
+};
+views.Reports=()=>'<h2>Reports</h2><p>Property-wise and tenant-wise reports come in phase 2.</p>';
+views['Rent settings']=()=>`<h2>Settings</h2><form data-t="cfg">${[['cur','Currency symbol','text',cur()],['day','Rent due on day (1–28)','number',byId('cfg').day||5],['fee','One-time late fee','number',byId('cfg').fee||0],['perDay','Extra late fee per day','number',byId('cfg').perDay||0]].map(a=>`<label class="m">${a[1]}${field(...a)}</label>`).join('')}<button class="go">Save settings</button></form>`+views.Accounts();
+views['App settings']=()=>'<h2>App settings</h2><p>'+(adm?'Manage logins below.':'Only the admin can manage logins.')+' Backup and import come in phase 3.</p>';
+render=function(){
+ if(!ready)return;
+ $('#nav').innerHTML=PAGES.map(k=>`<button data-tab="${k}" ${k===tab?'aria-current="page"':''}>${k}</button>`).join('');
+ $('#v').innerHTML=(tab==='Dashboard'?`<p><input type="month" id="mo" aria-label="Month" value="${month}"></p>`:'')+views[tab]();
+ $('#admin').hidden=!(adm&&tab==='App settings');
+};
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.tab){sel=null;render()}
+ if(b.dataset.open!==undefined){sel=b.dataset.open;render()}});
+const DOMAIN='@rental-d2dac.web.app',ADMIN='admin'+DOMAIN;
+const mail=n=>n.trim().toLowerCase()+DOMAIN;
+const say=t=>{$('#st').textContent=t};
+let stop=null,stopM=null;
+$('#login').onsubmit=async e=>{e.preventDefault();const f=e.target;
+ try{await firebase.auth().signInWithEmailAndPassword(mail(f.u.value),f.p.value);f.reset()}catch(x){say('Sign-in failed. Check the username and password.')}};
+$('#out').onclick=()=>firebase.auth().signOut();
+$('#make').onsubmit=async e=>{e.preventDefault();const f=e.target,name=f.u.value.trim().toLowerCase();
+ try{
+  const m=firebase.apps.find(x=>x.name==='maker')||firebase.initializeApp(firebase.app().options,'maker');
+  await m.auth().setPersistence('none');
+  const c=await m.auth().createUserWithEmailAndPassword(mail(name),f.p.value);
+  await firebase.firestore().doc('members/'+c.user.uid).set({name});
+  await m.auth().signOut();f.reset();say('Account created for '+name+'.');
+ }catch(x){say('Account not created: '+x.code)}};
+$('#list').onclick=e=>{const b=e.target.closest('button');if(!b)return;e.stopPropagation();
+ if(b.textContent==='Remove access')b.textContent='Tap again to remove';
+ else firebase.firestore().doc('members/'+b.dataset.m).delete().catch(x=>say('Not removed: '+x.code))};
+firebase.auth().onAuthStateChanged(async u=>{
+ if(stop)stop();if(stopM)stopM();stop=stopM=null;items=[];ready=false;
+ $('#nav').innerHTML=$('#v').innerHTML=$('#list').innerHTML='';
+ $('#login').hidden=!!u;$('#out').hidden=!u;$('#admin').hidden=true;adm=false;tab='Dashboard';sel=null;
+ if(!u){say('Sign in to continue.');return}
+ say('Loading your records\u2026');
+ const isAdmin=u.email===ADMIN,db=firebase.firestore();
+ try{
+  if(!isAdmin&&!(await db.doc('members/'+u.uid).get()).exists){await firebase.auth().signOut();setTimeout(()=>say('This account has no access. Ask the admin.'),300);return}
+ }catch(x){say('Could not check access: '+x.code);return}
+ if(isAdmin){adm=true;
+  stopM=db.collection('members').onSnapshot(q=>{$('#list').innerHTML=q.docs.map(d=>row(esc(d.data().name),'',`<button data-m="${esc(d.id)}">Remove access</button>`)).join('')})}
+ col=db.collection('users/'+u.uid+'/items');
+ stop=col.onSnapshot(q=>{items=q.docs.map(d=>({id:d.id,...d.data()}));
+  if(!(ready&&document.activeElement.closest('form')))start('')},x=>say('Could not load records: '+x.code));
+});
+
+const users=()=>{try{return JSON.parse(localStorage.getItem('lh-users'))||{}}catch(e){return{}}};
+const putUsers=u=>{try{localStorage.setItem('lh-users',JSON.stringify(u))}catch(e){say('This browser can’t save test accounts.')}};
+const showUsers=()=>{$('#list').innerHTML=Object.keys(users()).map(n=>row(esc(n),'Test account',`<button data-m="${esc(n)}">Remove access</button>`)).join('')};
+const cloudLogin=$('#login').onsubmit,cloudMake=$('#make').onsubmit,cloudList=$('#list').onclick,cloudOut=$('#out').onclick;
+$('#login').onsubmit=e=>{
+ const f=e.target,n=f.u.value.trim().toLowerCase(),admin=n==='admin'&&f.p.value==='admin123';
+ if(!admin&&users()[n]!==f.p.value)return cloudLogin(e);
+ e.preventDefault();test=true;col=null;lkey='lh-test-'+n;
+ try{items=JSON.parse(localStorage.getItem(lkey))||[]}catch(x){items=[]}
+ f.reset();$('#login').hidden=true;$('#out').hidden=false;adm=admin;if(admin)showUsers();
+ start('Test mode: records stay in this browser only.')};
+$('#make').onsubmit=e=>{if(!test)return cloudMake(e);
+ e.preventDefault();const f=e.target,n=f.u.value.trim().toLowerCase();
+ if(n==='admin'){say('Choose another username.');return}
+ putUsers({...users(),[n]:f.p.value});f.reset();showUsers();say('Test account created for '+n+'.')};
+$('#list').onclick=e=>{const b=e.target.closest('button');if(!b||!test)return cloudList(e);
+ e.stopPropagation();if(b.textContent==='Remove access'){b.textContent='Tap again to remove';return}
+ const u=users();delete u[b.dataset.m];putUsers(u);showUsers()};
+$('#out').onclick=()=>test?location.reload():cloudOut();
+document.addEventListener('click',e=>{const n=$('#nav');if(e.target.closest('#menu'))n.classList.toggle('open');else n.classList.remove('open')});
+</script></body></html>
